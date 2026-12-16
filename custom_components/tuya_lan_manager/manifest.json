@@ -11,7 +11,7 @@
     "energy.meters_monitoring"
   ],
   "codeowners": [
-    "@dverleysen"
+    "@pawandeep006-rgb"
   ],
   "config_flow": true,
   "dependencies": [
@@ -21,10 +21,10 @@
     "panel_custom",
     "websocket_api"
   ],
-  "documentation": "https://github.com/dverleysen/tuya_lan_manager",
+  "documentation": "https://github.com/pawandeep006-rgb/ha-tuya-lan-manager",
   "integration_type": "service",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/dverleysen/tuya_lan_manager/issues",
+  "issue_tracker": "https://github.com/pawandeep006-rgb/ha-tuya-lan-manager/issues",
   "loggers": [
     "tinytuya"
   ],
@@ -33,5 +33,5 @@
     "tuya-device-sharing-sdk>=0.2.1"
   ],
   "single_config_entry": true,
-  "version": "0.6.1"
+  "version": "0.7.0"
 }

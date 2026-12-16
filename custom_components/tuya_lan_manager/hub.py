@@ -60,6 +60,7 @@ class LocalManagerHub:
         self.runtimes: dict[str, DeviceRuntime] = {}
         self._unsub_fallback = None
         self._unsub_cloud_poll = None
+        self._unsub_nudge = None
         self.cloud.on_cloud_update = self._on_cloud_update
 
     async def async_start(self) -> None:
@@ -68,7 +69,7 @@ class LocalManagerHub:
         await self.discovery.async_start()
 
     async def async_stop(self) -> None:
-        for unsub in (self._unsub_fallback, self._unsub_cloud_poll):
+        for unsub in (self._unsub_fallback, self._unsub_cloud_poll, self._unsub_nudge):
             if unsub:
                 unsub()
         for rt in self.runtimes.values():
@@ -110,28 +111,54 @@ class LocalManagerHub:
                 d for d in descs if d.platform == "switch" and d.entity_category is None
             ]
             for desc in descs:
-                if desc.platform == "light" or (len(main_switches) == 1 and desc is main_switches[0]):
+                if desc.platform in ("light", "fan") or (
+                    len(main_switches) == 1 and desc is main_switches[0]
+                ):
                     # main feature: the entity is named after the device ("Terras verlichting",
                     # not "Switch"), so HA 2026.11+ shows a useful name everywhere
                     desc.name = None
                     continue
-                desc.name = (mapping.get(desc.code) or {}).get("original_name") or desc.name
+                desc.name = (mapping.get(desc.key) or {}).get("original_name") or desc.name
                 if desc.extra.get("number") and desc.name and not desc.name.endswith(desc.extra["number"]):
                     desc.name = f"{desc.name} {desc.extra['number']}"
             self.store.update(dev_id, takeover=mapping)
             rt = DeviceRuntime(device=device, descs=descs)
-            ip = stored.get("manual_ip") or stored.get("ip")
-            version = (stored.get("probe") or {}).get("version") or stored.get("version")
-            if ip and version and device["local_key"]:
-                rt.worker = LocalDevice(dev_id, ip, device["local_key"], version, self._worker_dps, self._worker_state)
-                rt.worker.start()
-            else:
+            if not self._start_worker(rt):
                 LOGGER.warning("No LAN IP/version known for %s; it stays on the cloud until a scan finds it", device["name"])
             self.runtimes[dev_id] = rt
         self._unsub_fallback = async_track_time_interval(self.hass, self._refresh_fallback, timedelta(seconds=15))
         self._unsub_cloud_poll = async_track_time_interval(
             self.hass, self._async_poll_cloud, timedelta(minutes=5)
         )
+        self._unsub_nudge = async_track_time_interval(
+            self.hass, self._async_nudge_discovery, timedelta(seconds=60)
+        )
+
+    def _start_worker(self, rt: DeviceRuntime) -> bool:
+        """(Re)start the local connection worker for a runtime, if IP/key/version are known."""
+        stored = self.store.get(rt.dev_id)
+        ip = stored.get("manual_ip") or stored.get("ip")
+        version = (stored.get("probe") or {}).get("version") or stored.get("version")
+        if not (ip and version and rt.device.get("local_key")):
+            return False
+        if rt.worker:
+            rt.worker.stop()
+        rt.worker = LocalDevice(
+            rt.dev_id,
+            ip,
+            rt.device["local_key"],
+            version,
+            self._worker_dps,
+            self._worker_state,
+        )
+        rt.worker.start()
+        return True
+
+    async def _async_nudge_discovery(self, _now: Any = None) -> None:
+        """Ask v3.5 devices to announce themselves again while one is not connected locally."""
+        if not any(rt.worker is None or not rt.connected for rt in self.runtimes.values()):
+            return
+        await self.hass.async_add_executor_job(self.discovery.send_app_broadcast)
 
     def _our_devices(self, dev_reg: dr.DeviceRegistry, dev_id: str) -> list[dr.DeviceEntry]:
         """Device entries of this config entry for a Tuya device (current and pre-0.6 identifier)."""
@@ -167,9 +194,21 @@ class LocalManagerHub:
             (d for d in dev_reg.async_get_devices(identifiers={("tuya", dev_id)}) if d.id != ours.id),
             None,
         )
-        if cloud is not None and (cloud.name_by_user or cloud.area_id):
+        legacy = next(
+            (d for d in dev_reg.async_get_devices(identifiers={("tuya_local", dev_id)}) if d.id != ours.id),
+            None,
+        )
+        name_by_user = (
+            (cloud.name_by_user if cloud and cloud.name_by_user else None)
+            or (legacy.name_by_user if legacy and legacy.name_by_user else None)
+        )
+        area_id = (
+            (cloud.area_id if cloud and cloud.area_id else None)
+            or (legacy.area_id if legacy and legacy.area_id else None)
+        )
+        if name_by_user or area_id:
             ours = (
-                dev_reg.async_update_device(ours.id, name_by_user=cloud.name_by_user, area_id=cloud.area_id)
+                dev_reg.async_update_device(ours.id, name_by_user=name_by_user, area_id=area_id)
                 or ours
             )
         return ours
@@ -264,9 +303,30 @@ class LocalManagerHub:
 
     def _on_discovered(self, dev_id: str, record: dict[str, Any]) -> None:
         stored = self.store.get(dev_id)
-        if stored.get("ip") != record["ip"] or stored.get("version") != record["version"]:
-            self.store.update(dev_id, ip=record["ip"], version=record["version"])
+        new_ip = record.get("ip")
+        new_version = record.get("version")
+        if stored.get("ip") != new_ip or (new_version and stored.get("version") != new_version):
+            self.store.update(dev_id, ip=new_ip, **({"version": new_version} if new_version else {}))
         stored["last_seen"] = record["last_seen"]
+        if stored.get("manual_ip"):
+            return
+        rt = self.runtimes.get(dev_id)
+        if rt is None:
+            return
+        current_ip = rt.worker.ip if rt.worker else None
+        current_version = str(rt.worker.version) if rt.worker else None
+        ip_changed = bool(new_ip and new_ip != current_ip)
+        version_changed = bool(new_version and str(new_version) != current_version)
+        if rt.worker is None or ip_changed or version_changed:
+            if rt.worker is not None:
+                LOGGER.info(
+                    "LAN address for %s changed (%s -> %s); reconnecting",
+                    rt.device.get("name") or dev_id,
+                    current_ip,
+                    new_ip or stored.get("manual_ip") or stored.get("ip"),
+                )
+            if self._start_worker(rt):
+                async_dispatcher_send(self.hass, signal_update(dev_id))
 
     def _effective_ip(self, dev_id: str) -> str | None:
         stored = self.store.get(dev_id)
@@ -306,7 +366,7 @@ class LocalManagerHub:
                         "state": state,
                         "sleepy": dev["category"] in SLEEPY_CATEGORIES,
                         "local_control": bool(local.get("local_control")),
-                        "supported": [d.code for d in build_descriptions(dev)],
+                        "supported": [d.key for d in build_descriptions(dev)],
                         "connected": self.runtimes[dev["id"]].connected if dev["id"] in self.runtimes else None,
                         "connection_error": (
                             self.runtimes[dev["id"]].worker.last_error
@@ -353,6 +413,9 @@ class LocalManagerHub:
         """(name, dp) of the DP that switches the device itself (first socket / the light)."""
         for desc in rt.descs:
             if desc.platform == "light" and desc.extra.get("switch"):
+                return desc.extra["switch"][0], desc.extra["switch"][1]
+        for desc in rt.descs:
+            if desc.platform == "fan" and desc.extra.get("switch"):
                 return desc.extra["switch"][0], desc.extra["switch"][1]
         for desc in rt.descs:
             if desc.platform == "switch" and desc.entity_category is None and desc.dp_id:

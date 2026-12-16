@@ -1,8 +1,9 @@
 """Which local entities a device gets, and how its DPs map to them.
 
 Each description links a *cloud* DP code (what the core tuya integration uses in
-its unique_id ``tuya.<device_id><code>``) to a *local* DP id (from the cloud's
-local_strategy mapping), so we can take over the matching cloud entity.
+its unique_id ``tuya.<device_id><code>`` or the empty suffix for fans) to a *local*
+DP id (from the cloud's local_strategy mapping), so we can take over the matching
+existing entity.
 """
 
 from __future__ import annotations
@@ -19,6 +20,10 @@ CODE_ALIASES = {
 
 LIGHT_CATEGORIES = {"dj", "dd", "fwd", "dc", "xdd", "fsd", "tgq", "tgkg", "tyndj", "gyd"}
 OUTLET_CATEGORIES = {"cz", "pc"}
+# Same categories the core Tuya fan platform handles (fs = fan regulator).
+FAN_CATEGORIES = {"cs", "fs", "fsd", "fskg", "kj", "ks", "ntq"}
+FAN_SWITCH_CODES = ("switch_fan", "fan_switch", "switch")
+FAN_SPEED_CODES = ("fan_speed_percent", "fan_speed", "speed", "fan_speed_enum")
 
 SWITCH_CODES = (
     "switch",
@@ -38,8 +43,8 @@ SENSOR_CODES: dict[str, tuple[str, str, str, str]] = {
 
 @dataclass
 class EntityDesc:
-    platform: str  # switch / sensor / binary_sensor
-    code: str  # cloud code (used for the cloud unique_id)
+    platform: str  # switch / fan / light / sensor
+    code: str  # cloud code (used for the cloud unique_id; "" for fan)
     dp_id: str | None  # local DP id
     name: str | None
     device_class: str | None = None
@@ -48,10 +53,12 @@ class EntityDesc:
     entity_category: str | None = None
     scale: int = 0
     extra: dict[str, Any] = field(default_factory=dict)
+    key_override: str | None = None
 
     @property
     def key(self) -> str:
-        return self.code
+        """Stable key for our own unique_id and the per-device takeover mapping."""
+        return self.key_override or self.code or self.platform
 
 
 def _values(raw: Any) -> dict[str, Any]:
@@ -74,9 +81,37 @@ def find_dp(device: dict[str, Any], code: str) -> str | None:
     return None
 
 
+def _first_dp(device: dict[str, Any], codes: tuple[str, ...]) -> tuple[str, str] | None:
+    for code in codes:
+        dp = find_dp(device, code)
+        if dp is not None:
+            return code, dp
+    return None
+
+
 def _range(device: dict[str, Any], code: str) -> dict[str, Any]:
     src = device.get("functions", {}).get(code) or device.get("status_range", {}).get(code) or {}
     return _values(src.get("values"))
+
+
+def fan_speed_percentage(value: Any, low: int, high: int) -> int | None:
+    """Convert a raw device speed (e.g. 1..5) to a Home Assistant percentage."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        raw = float(value)
+    except (TypeError, ValueError):
+        return None
+    count = max(1, high - low + 1)
+    index = max(1, min(count, int(round(raw - low)) + 1))
+    return int(round(index * 100 / count))
+
+
+def fan_percentage_to_speed(percentage: float, low: int, high: int) -> int:
+    """Convert a Home Assistant percentage back to a raw device speed."""
+    count = max(1, high - low + 1)
+    index = max(1, min(count, int(float(percentage) * count / 100 + 0.5)))
+    return int(low + index - 1)
 
 
 def _light_desc(device: dict[str, Any]) -> EntityDesc | None:
@@ -109,6 +144,75 @@ def _light_desc(device: dict[str, Any]) -> EntityDesc | None:
     return EntityDesc("light", "switch_led", dp_switch, None, extra=extra)
 
 
+def _is_fan(device: dict[str, Any]) -> bool:
+    if device.get("category") in FAN_CATEGORIES:
+        return True
+    # Some Tuya products use a non-standard category for the same DP layout.
+    name = f"{device.get('name') or ''} {device.get('product_name') or ''}".lower()
+    if "fan" not in name:
+        return False
+    has = lambda code: code in device.get("status", {}) or code in device.get("functions", {})  # noqa: E731
+    return any(has(code) for code in FAN_SWITCH_CODES) and any(has(code) for code in FAN_SPEED_CODES)
+
+
+def _fan_descs(device: dict[str, Any]) -> list[EntityDesc]:
+    switch = _first_dp(device, FAN_SWITCH_CODES)
+    speed = _first_dp(device, FAN_SPEED_CODES)
+    if switch is None and speed is None:
+        return []
+    extra: dict[str, Any] = {}
+    if switch is not None:
+        extra["switch"] = (switch[0], switch[1])
+    if speed is not None:
+        rng = _range(device, speed[0])
+        try:
+            low = int(rng.get("min", 1))
+            high = int(rng.get("max", 5))
+        except (TypeError, ValueError):
+            low, high = 1, 5
+        if high < low:
+            low, high = high, low
+        if high == low:
+            high = low + 1
+        extra["speed"] = (speed[0], speed[1], low, high)
+
+    descs = [
+        EntityDesc(
+            "fan",
+            "",
+            switch[1] if switch else speed[1],
+            None,
+            extra=extra,
+            key_override="fan",
+        )
+    ]
+    if "child_lock" in device.get("status", {}) or "child_lock" in device.get("functions", {}):
+        dp = find_dp(device, "child_lock")
+        if dp is not None:
+            descs.append(EntityDesc("switch", "child_lock", dp, "Child lock", entity_category="config"))
+    descs.extend(_sensor_descs(device))
+    return descs
+
+
+def _sensor_descs(device: dict[str, Any]) -> list[EntityDesc]:
+    status = device.get("status", {})
+    ranges = device.get("status_range", {})
+    descs: list[EntityDesc] = []
+    for code, (name, dc, unit, sc) in SENSOR_CODES.items():
+        if code not in status:
+            continue
+        dp = find_dp(device, code)
+        if dp is None:
+            continue
+        info = _values((ranges.get(code) or {}).get("values"))
+        scale = int(info.get("scale", 0) or 0)
+        extra = {}
+        if code == "cur_current" and (info.get("unit") or "mA") == "mA":
+            extra["divide"] = 1000
+        descs.append(EntityDesc("sensor", code, dp, name, dc, unit, sc, scale=scale, extra=extra))
+    return descs
+
+
 def build_descriptions(device: dict[str, Any]) -> list[EntityDesc]:
     """Entities supported locally for this device."""
     if device.get("sub"):
@@ -116,8 +220,12 @@ def build_descriptions(device: dict[str, Any]) -> list[EntityDesc]:
     if device.get("category") in LIGHT_CATEGORIES:
         light = _light_desc(device)
         return [light] if light else []
+    if _is_fan(device):
+        fan_descs = _fan_descs(device)
+        if fan_descs:
+            return fan_descs
+
     status = device.get("status", {})
-    ranges = device.get("status_range", {})
     functions = device.get("functions", {})
     descs: list[EntityDesc] = []
 
@@ -139,19 +247,7 @@ def build_descriptions(device: dict[str, Any]) -> list[EntityDesc]:
             num = d.code.rsplit("_", 1)[-1]
             d.extra["number"] = num if num.isdigit() else None
 
-    for code, (name, dc, unit, sc) in SENSOR_CODES.items():
-        if code not in status:
-            continue
-        dp = find_dp(device, code)
-        if dp is None:
-            continue
-        info = _values((ranges.get(code) or {}).get("values"))
-        scale = int(info.get("scale", 0) or 0)
-        extra = {}
-        if code == "cur_current" and (info.get("unit") or "mA") == "mA":
-            extra["divide"] = 1000
-        descs.append(EntityDesc("sensor", code, dp, name, dc, unit, sc, scale=scale, extra=extra))
-
+    descs.extend(_sensor_descs(device))
     return descs
 
 

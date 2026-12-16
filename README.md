@@ -4,7 +4,13 @@ Control your Tuya / Smart Life devices from Home Assistant **over your own netwo
 
 ![Tuya LAN Manager panel](docs/images/panel.png)
 
-> Not to be confused with [tuya-local](https://github.com/make-all/tuya-local). Tuya LAN Manager builds on Home Assistant's own **Tuya** integration. It finds the devices on your LAN and swaps the cloud entities for local ones, one device at a time and with one click. The device list and local keys come from its own Smart Life login, not from that integration.
+> **This is a fork** of [dverleysen/tuya_lan_manager](https://github.com/dverleysen/tuya_lan_manager) (MIT). It adds:
+> - **Fans** (fan regulators): on/off and speed 1..N mapped to a Home Assistant percentage.
+> - **Automatic IP-change recovery**: when a device announces a new LAN IP, its local connection is restarted on that IP, so no DHCP reservation is needed.
+> - **Standalone setup**: the core Tuya integration is optional; the integration's own Smart Life login provides local keys, cloud state and cloud command fallback.
+> - **Migration from tuya_local**: existing `tuya_local` entity IDs, names, labels and history are taken over, so scenes, automations and dashboards keep working.
+>
+> Not to be confused with [tuya-local](https://github.com/make-all/tuya-local). The device list and local keys come from its own Smart Life login.
 
 ---
 
@@ -37,9 +43,9 @@ Tuya LAN Manager collects these four for every device and then talks to the devi
 
 - Home Assistant 2026.8 or newer. Tested on 2026.12.
 - A Smart Life / Tuya Smart app account with your devices, and the app on your phone to scan a QR code during setup.
-- Usually the core **Tuya** integration as well: Tuya LAN Manager takes over the entity IDs of its entities, so your automations and dashboards keep working. Tuya LAN Manager does not read anything from that integration; it has its own login.
+- The core **Tuya** integration is **optional**: if it is present, its entity IDs are taken over; if you use `tuya_local` instead, those entity IDs are taken over first. Without either integration, Tuya LAN Manager creates and owns the entities itself.
 - Home Assistant and the Tuya devices on the same LAN / subnet, or reachable by IP when they are in another VLAN.
-- Recommended: a **fixed IP (DHCP reservation)** for each Tuya device in your router.
+- No DHCP reservation is required: IP changes announced by the devices are followed automatically. **Scan LAN** / **Deep scan** or setting the IP by hand remain available as fallbacks.
 
 ---
 
@@ -50,16 +56,16 @@ Tuya LAN Manager collects these four for every device and then talks to the devi
 
 Since 2026.11, HACS is built into Home Assistant as the **Marketplace**.
 
-1. **Settings → Marketplace → Add from link**, and enter `https://github.com/dverleysen/tuya_lan_manager`.
+1. **Settings → Marketplace → Add from link**, and enter `https://github.com/pawandeep006-rgb/ha-tuya-lan-manager`.
    The first time, the Marketplace asks you to connect GitHub (device sign-in; it only reads public information).
 2. Open **Tuya LAN Manager** → **Download**.
 3. **Restart Home Assistant.**
 
-Inclusion in the default Marketplace list has been requested ([hacs/default#15670](https://github.com/hacs/default/pull/15670)). Once it is merged, you can find it by searching under **Browse**, without the link.
+This fork is installed via the link above (or as a HACS custom repository below); it is not in the default Marketplace list.
 
 ### Option B: HACS (Home Assistant before 2026.11)
 
-1. HACS → ⋮ → **Custom repositories** → add `https://github.com/dverleysen/tuya_lan_manager`, category **Integration**.
+1. HACS → ⋮ → **Custom repositories** → add `https://github.com/pawandeep006-rgb/ha-tuya-lan-manager`, category **Integration**.
 2. Search for **Tuya LAN Manager** → **Download**.
 3. **Restart Home Assistant.**
 
@@ -147,13 +153,12 @@ While a scan or test runs, a progress card shows what is happening. For a deep s
 ### New devices
 
 1. Pair the device in the **Smart Life / Tuya app** as usual.
-2. Make sure it shows up in Home Assistant's **Tuya** integration. Reload that integration if needed.
-3. In Tuya LAN Manager: **Refresh cloud → Scan LAN → Test → Use local control**, as above.
+2. In Tuya LAN Manager: **Refresh cloud → Scan LAN → Test → Use local control**, as above. The core **Tuya** integration does not need to be loaded.
 
 ### When you re-pair a device or it gets a new IP
 
 - **Re-paired in the app?** The local key has changed. Press **Refresh cloud**, then test again.
-- **New IP address?** Run **Scan LAN** or set the IP with ✎. A DHCP reservation in your router avoids this.
+- **New IP address?** Followed automatically from the device's UDP broadcasts: the local connection is restarted on the new IP. If a device doesn't broadcast, run **Scan LAN** / **Deep scan** or set the IP with ✎.
 
 ---
 
@@ -203,6 +208,7 @@ The disabled cloud counterparts carry the label **Tuya Cloud**. With these two l
 | Switches, relays, plugs, power strips (each socket separately) | `switch` |
 | Energy-monitoring plugs | `sensor` for power (W), current (A), voltage (V) and energy (kWh, for the Energy dashboard) |
 | Child lock | `switch` (configuration) |
+| Fan regulators and fans | `fan`: on/off and speed (device range 1..N shown as N speed steps, e.g. 20%, 40%, ... 100%) |
 | Lights and LED strips (old v1 and new v2 datapoint formats) | `light`: on/off, brightness, colour temperature, colour |
 
 Other types are listed in the panel but show *Not supported yet*. Battery-powered sensors, such as Wi-Fi temperature and humidity sensors, sleep almost all the time and are rarely reachable locally.
@@ -258,10 +264,9 @@ Diagnostics (Settings → Devices & services → Tuya LAN Manager → ⋮ → Do
 
 - **Start without the cloud**: store keys, IPs and datapoint maps locally, so Home Assistant starts and controls devices even with no internet.
 - **Automatic key refresh** when a device is re-paired and the old key stops working.
-- **Follow IP changes** from the LAN broadcasts automatically.
 - **New-device notifications** with a one-click "use local control", an optional "new devices local automatically" setting, and an "all local" button.
 - **Repairs** when a device stays on cloud fallback.
-- More datapoints and device types: power-on behaviour, light scenes, timers, covers, fans, thermostats.
+- More datapoints and device types: power-on behaviour, light scenes, timers, covers, thermostats.
 
 ---
 
@@ -275,4 +280,4 @@ The panel and the setup dialog follow your Home Assistant language. English and 
 
 ## License
 
-MIT
+MIT — original work Copyright (c) 2026 dverleysen; fork changes Copyright (c) 2026 pawandeep006-rgb. See [LICENSE](LICENSE).
