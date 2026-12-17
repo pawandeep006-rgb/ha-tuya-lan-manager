@@ -101,7 +101,7 @@ def device_to_dict(device: Any) -> dict[str, Any]:
 class _DeviceListener(SharingDeviceListener):
     """Forwards cloud push messages (MQ thread) to the hub."""
 
-    def __init__(self, on_update: Callable[[str], None]) -> None:
+    def __init__(self, on_update: Callable[[str, set[str] | None], None]) -> None:
         self._on_update = on_update
 
     def update_device(
@@ -110,13 +110,14 @@ class _DeviceListener(SharingDeviceListener):
         updated_status_properties: list[str] | None = None,
         dp_timestamps: dict | None = None,
     ) -> None:
-        self._on_update(device.id)
+        changed = set(updated_status_properties) if updated_status_properties else None
+        self._on_update(device.id, changed)
 
     def add_device(self, device: CustomerDevice) -> None:
-        self._on_update(device.id)
+        self._on_update(device.id, None)
 
     def remove_device(self, device_id: str) -> None:
-        self._on_update(device_id)
+        self._on_update(device_id, None)
 
 
 class CloudSource:
@@ -130,7 +131,7 @@ class CloudSource:
         self.hass = hass
         self.entry = entry
         self._manager: Manager | None = None
-        self.on_cloud_update: Callable[[str], None] | None = None  # called from the MQ thread
+        self.on_cloud_update: Callable[[str, set[str] | None], None] | None = None  # called from the MQ thread
 
     def _build_manager(self) -> Manager:
         """Log in, load the devices and start the push channel (runs in the executor)."""
@@ -169,9 +170,9 @@ class CloudSource:
         manager.refresh_mq()
         return manager
 
-    def _on_cloud_update(self, dev_id: str) -> None:
+    def _on_cloud_update(self, dev_id: str, changed: set[str] | None = None) -> None:
         if self.on_cloud_update is not None:
-            self.on_cloud_update(dev_id)
+            self.on_cloud_update(dev_id, changed)
 
     async def async_get_manager(self) -> Manager:
         if self._manager is None:

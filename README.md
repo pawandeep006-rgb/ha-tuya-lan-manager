@@ -9,6 +9,7 @@ Control your Tuya / Smart Life devices from Home Assistant **over your own netwo
 > - **Automatic IP-change recovery**: when a device announces a new LAN IP, its local connection is restarted on that IP, so no DHCP reservation is needed.
 > - **Standalone setup**: the core Tuya integration is optional; the integration's own Smart Life login provides local keys, cloud state and cloud command fallback.
 > - **Migration from tuya_local**: existing `tuya_local` entity IDs, names, labels and history are taken over, so scenes, automations and dashboards keep working.
+> - **WiFi door locks** (Tuya category `ms`): doorbell and unlock events, alarm/alert, battery and hijack entities via cloud push, so they also work while the battery lock sleeps.
 >
 > Not to be confused with [tuya-local](https://github.com/make-all/tuya-local). The device list and local keys come from its own Smart Life login.
 
@@ -210,6 +211,8 @@ The disabled cloud counterparts carry the label **Tuya Cloud**. With these two l
 | Child lock | `switch` (configuration) |
 | Fan regulators and fans | `fan`: on/off and speed (device range 1..N shown as N speed steps, e.g. 20%, 40%, ... 100%) |
 | Lights and LED strips (old v1 and new v2 datapoint formats) | `light`: on/off, brightness, colour temperature, colour |
+| WiFi door locks (category `ms`) | `event` for doorbell and unlock method, `sensor` for alert/battery, `binary_sensor` for hijack |
+| Lock remote unlock | Not supported: Tuya WiFi locks have no writable lock/unlock datapoint; remote unlock stays in the app (request/approval flow) |
 
 Other types are listed in the panel but show *Not supported yet*. Battery-powered sensors, such as Wi-Fi temperature and humidity sensors, sleep almost all the time and are rarely reachable locally.
 

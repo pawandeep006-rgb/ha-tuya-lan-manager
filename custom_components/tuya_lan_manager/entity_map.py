@@ -20,6 +20,35 @@ CODE_ALIASES = {
 
 LIGHT_CATEGORIES = {"dj", "dd", "fwd", "dc", "xdd", "fsd", "tgq", "tgkg", "tyndj", "gyd"}
 OUTLET_CATEGORIES = {"cz", "pc"}
+# Smart locks: their status/event DPs are exposed as events, sensors and a
+# binary sensor. They have no controllable switch/light/fan DP.
+LOCK_CATEGORIES = {"ms"}
+# Door lock unlock counters -> event type reported by the unlock event entity.
+UNLOCK_EVENT_CODES = {
+    "unlock_fingerprint": "fingerprint",
+    "unlock_password": "password",
+    "unlock_temporary": "temporary_password",
+    "unlock_dynamic": "dynamic_password",
+    "unlock_card": "card",
+    "unlock_key": "key",
+    "unlock_app": "app",
+}
+ALARM_LOCK_DEFAULT_OPTIONS = [
+    "wrong_finger",
+    "wrong_password",
+    "wrong_card",
+    "wrong_face",
+    "tongue_bad",
+    "too_hot",
+    "unclosed_time",
+    "tongue_not_out",
+    "pry",
+    "key_in",
+    "low_battery",
+    "power_off",
+    "shock",
+]
+BATTERY_STATE_DEFAULT_OPTIONS = ["high", "medium", "low", "poweroff"]
 # Same categories the core Tuya fan platform handles (fs = fan regulator).
 FAN_CATEGORIES = {"cs", "fs", "fsd", "fskg", "kj", "ks", "ntq"}
 FAN_SWITCH_CODES = ("switch_fan", "fan_switch", "switch")
@@ -102,6 +131,15 @@ def _first_dp(device: dict[str, Any], codes: tuple[str, ...]) -> tuple[str, str]
 def _range(device: dict[str, Any], code: str) -> dict[str, Any]:
     src = device.get("functions", {}).get(code) or device.get("status_range", {}).get(code) or {}
     return _values(src.get("values"))
+
+
+def _enum_options(device: dict[str, Any], code: str, default: list[str]) -> list[str]:
+    """Enum choices from the Tuya cloud model, falling back to the known DP values."""
+    values = _range(device, code)
+    options = values.get("range") if isinstance(values, dict) else None
+    if isinstance(options, list) and options:
+        return [str(option) for option in options]
+    return list(default)
 
 
 def fan_speed_percentage(value: Any, low: int, high: int) -> int | None:
@@ -214,6 +252,120 @@ def _fan_descs(device: dict[str, Any]) -> list[EntityDesc]:
     return descs
 
 
+def _lock_descs(device: dict[str, Any]) -> list[EntityDesc]:
+    """Entities for a Tuya category `ms` WiFi door lock.
+
+    The lock exposes unlock counters (incremented per unlock method), an alarm
+    enum, battery state, a hijack flag and doorbell/unlock-request events. There
+    is no writable lock/unlock DP, so only read-only status/event entities are
+    created.
+    """
+    status = device.get("status", {})
+    functions = device.get("functions", {})
+    has = lambda code: code in status or code in functions  # noqa: E731
+    descs: list[EntityDesc] = []
+
+    unlock_sources: list[dict[str, Any]] = []
+    for code, event_type in UNLOCK_EVENT_CODES.items():
+        if not has(code):
+            continue
+        dp = find_dp(device, code)
+        if dp is None:
+            continue
+        unlock_sources.append({"code": code, "dp_id": dp, "event_type": event_type})
+    if unlock_sources:
+        descs.append(
+            EntityDesc(
+                "event",
+                "unlock",
+                None,
+                "Unlock",
+                extra={
+                    "sources": unlock_sources,
+                    "event_types": [source["event_type"] for source in unlock_sources],
+                },
+            )
+        )
+
+    doorbell_dp = find_dp(device, "doorbell") if has("doorbell") else None
+    if doorbell_dp is not None:
+        descs.append(
+            EntityDesc(
+                "event",
+                "doorbell",
+                doorbell_dp,
+                "Doorbell",
+                device_class="doorbell",
+                extra={
+                    "sources": [{"code": "doorbell", "dp_id": doorbell_dp, "event_type": "ring"}],
+                    "event_types": ["ring"],
+                },
+            )
+        )
+
+    alarm_dp = find_dp(device, "alarm_lock") if has("alarm_lock") else None
+    if alarm_dp is not None:
+        descs.append(
+            EntityDesc(
+                "sensor",
+                "alarm_lock",
+                alarm_dp,
+                "Alert",
+                device_class="enum",
+                extra={
+                    "enum": True,
+                    "options": _enum_options(device, "alarm_lock", ALARM_LOCK_DEFAULT_OPTIONS),
+                },
+            )
+        )
+
+    battery_dp = find_dp(device, "battery_state") if has("battery_state") else None
+    if battery_dp is not None:
+        descs.append(
+            EntityDesc(
+                "sensor",
+                "battery_state",
+                battery_dp,
+                "Battery state",
+                device_class="enum",
+                entity_category="diagnostic",
+                extra={
+                    "enum": True,
+                    "options": _enum_options(device, "battery_state", BATTERY_STATE_DEFAULT_OPTIONS),
+                },
+            )
+        )
+
+    level_dp = find_dp(device, "residual_electricity") if has("residual_electricity") else None
+    if level_dp is not None:
+        descs.append(
+            EntityDesc(
+                "sensor",
+                "residual_electricity",
+                level_dp,
+                "Battery level",
+                device_class="battery",
+                unit="%",
+                state_class="measurement",
+                entity_category="diagnostic",
+            )
+        )
+
+    hijack_dp = find_dp(device, "hijack") if has("hijack") else None
+    if hijack_dp is not None:
+        descs.append(
+            EntityDesc(
+                "binary_sensor",
+                "hijack",
+                hijack_dp,
+                "Hijack",
+                device_class="safety",
+            )
+        )
+
+    return descs
+
+
 def _sensor_descs(device: dict[str, Any]) -> list[EntityDesc]:
     status = device.get("status", {})
     ranges = device.get("status_range", {})
@@ -237,6 +389,10 @@ def build_descriptions(device: dict[str, Any]) -> list[EntityDesc]:
     """Entities supported locally for this device."""
     if device.get("sub"):
         return []
+    if device.get("category") in LOCK_CATEGORIES:
+        lock_descs = _lock_descs(device)
+        if lock_descs:
+            return lock_descs
     if device.get("category") in LIGHT_CATEGORIES:
         light = _light_desc(device)
         return [light] if light else []
@@ -269,6 +425,19 @@ def build_descriptions(device: dict[str, Any]) -> list[EntityDesc]:
 
     descs.extend(_sensor_descs(device))
     return descs
+
+
+def match_event_source(
+    sources: list[dict[str, Any]],
+    changed: frozenset[str] | set[str],
+    values: dict[str, Any],
+) -> tuple[str, str, Any] | None:
+    """Return (event_type, code, value) for the first changed trigger source."""
+    for source in sources:
+        code = source["code"]
+        if code in changed and values.get(code):
+            return source["event_type"], code, values[code]
+    return None
 
 
 def scaled(desc: EntityDesc, raw: Any) -> float | None:

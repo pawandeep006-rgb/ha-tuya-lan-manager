@@ -286,7 +286,7 @@ def async_release(hass: HomeAssistant, store: LocalDataStore, dev_id: str, mappi
     reg = er.async_get(hass)
     _, cloud_label = ensure_labels(hass, store)
     for key, info in list(mapping.items()):
-        for platform in ("switch", "sensor", "binary_sensor", "light", "select", "fan"):
+        for platform in ("switch", "sensor", "binary_sensor", "light", "select", "fan", "event"):
             ours = reg.async_get_entity_id(platform, DOMAIN, local_unique_id(dev_id, key))
             if ours:
                 reg.async_remove(ours)

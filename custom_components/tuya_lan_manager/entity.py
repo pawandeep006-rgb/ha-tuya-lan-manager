@@ -63,15 +63,20 @@ class TuyaLocalEntity(Entity):
         self._cloud_device = await self.hub.cloud.async_cloud_device(self.rt.dev_id)
 
     @callback
-    def _async_refresh(self) -> None:
+    def _async_refresh(self, changed: frozenset[str] | None = None) -> None:
         if not self.rt.connected:
-            self.hass.async_create_task(self._async_refresh_and_write())
+            self.hass.async_create_task(self._async_refresh_and_write(changed))
         else:
+            self._handle_update(changed)
             self.async_write_ha_state()
 
-    async def _async_refresh_and_write(self) -> None:
+    async def _async_refresh_and_write(self, changed: frozenset[str] | None = None) -> None:
         await self._async_refresh_cloud()
+        self._handle_update(changed)
         self.async_write_ha_state()
+
+    def _handle_update(self, changed: frozenset[str] | None) -> None:
+        """Hook for event entities: consume the live DP changes of this update."""
 
     @property
     def connection(self) -> str:
@@ -85,12 +90,18 @@ class TuyaLocalEntity(Entity):
     def available(self) -> bool:
         return self.connection != "offline"
 
-    def raw_value(self) -> Any:
-        if self.rt.connected and self.desc.dp_id in self.rt.dps:
-            return self.rt.dps[self.desc.dp_id]
+    def raw_for(self, code: str, dp_id: str | None = None) -> Any:
+        """Current value for a cloud DP code (local value when connected, otherwise cloud)."""
+        if self.rt.connected and dp_id is not None and dp_id in self.rt.dps:
+            return self.rt.dps[dp_id]
         if self._cloud_device is not None:
-            return (getattr(self._cloud_device, "status", None) or {}).get(self.desc.code)
-        return self.rt.dps.get(self.desc.dp_id) if self.desc.dp_id else None
+            status = getattr(self._cloud_device, "status", None) or {}
+            if code in status:
+                return status[code]
+        return self.rt.dps.get(dp_id) if dp_id is not None and not self.rt.connected else None
+
+    def raw_value(self) -> Any:
+        return self.raw_for(self.desc.code, self.desc.dp_id)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

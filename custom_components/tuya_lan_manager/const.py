@@ -46,4 +46,9 @@ SLEEPY_CATEGORIES = {
     "ldcg",  # light sensor
     "co2bj",
     "sos",
+    "ms",  # WiFi door lock: battery powered, sleeps between events
 }
+
+# Categories whose entities are driven by Tuya cloud push (works while the
+# device sleeps and usually has no reachable LAN address).
+CLOUD_PUSH_CATEGORIES = {"ms"}

@@ -139,6 +139,141 @@ def test_multi_switch_descriptions_number_the_gangs() -> None:
     assert not switches["switch"].extra.get("number")
 
 
+def lock_device() -> dict:
+    return {
+        "id": "d7653357b11c70ccccx5na",
+        "name": " WiFi lock",
+        "product_id": "rsxh9eyodano7sza",
+        "product_name": " WiFi lock",
+        "category": "ms",
+        "sub": False,
+        "status": {
+            "unlock_fingerprint": 109,
+            "unlock_password": 201,
+            "unlock_temporary": 0,
+            "unlock_dynamic": 0,
+            "unlock_card": 302,
+            "unlock_key": 0,
+            "alarm_lock": "wrong_finger",
+            "unlock_request": 0,
+            "battery_state": "high",
+            "residual_electricity": 0,
+            "unlock_app": 1,
+            "hijack": False,
+            "doorbell": True,
+        },
+        "functions": {},
+        "status_range": {
+            "alarm_lock": {
+                "type": "Enum",
+                "values": '{"range":["wrong_finger","wrong_password","wrong_card","pry","low_battery"]}',
+            },
+            "battery_state": {
+                "type": "Enum",
+                "values": '{"range":["high","medium","low","poweroff"]}',
+            },
+        },
+        "dps": {
+            "1": {"code": "unlock_fingerprint"},
+            "2": {"code": "unlock_password"},
+            "3": {"code": "unlock_temporary"},
+            "4": {"code": "unlock_dynamic"},
+            "5": {"code": "unlock_card"},
+            "7": {"code": "unlock_key"},
+            "8": {"code": "alarm_lock"},
+            "9": {"code": "unlock_request"},
+            "11": {"code": "battery_state"},
+            "12": {"code": "residual_electricity"},
+            "15": {"code": "unlock_app"},
+            "16": {"code": "hijack"},
+            "19": {"code": "doorbell"},
+        },
+    }
+
+
+def test_lock_descriptions_expose_events_sensors_and_hijack() -> None:
+    descs = {d.key: d for d in entity_map.build_descriptions(lock_device())}
+    assert set(descs) == {
+        "unlock",
+        "doorbell",
+        "alarm_lock",
+        "battery_state",
+        "residual_electricity",
+        "hijack",
+    }
+    assert descs["doorbell"].platform == "event"
+    assert descs["doorbell"].dp_id == "19"
+    assert descs["doorbell"].device_class == "doorbell"
+    assert descs["doorbell"].extra["event_types"] == ["ring"]
+
+    unlock = descs["unlock"]
+    assert unlock.platform == "event"
+    assert unlock.extra["event_types"] == [
+        "fingerprint",
+        "password",
+        "temporary_password",
+        "dynamic_password",
+        "card",
+        "key",
+        "app",
+    ]
+    assert {source["code"]: source["dp_id"] for source in unlock.extra["sources"]} == {
+        "unlock_fingerprint": "1",
+        "unlock_password": "2",
+        "unlock_temporary": "3",
+        "unlock_dynamic": "4",
+        "unlock_card": "5",
+        "unlock_key": "7",
+        "unlock_app": "15",
+    }
+
+    alert = descs["alarm_lock"]
+    assert alert.platform == "sensor"
+    assert alert.extra["enum"] is True
+    assert alert.extra["options"] == [
+        "wrong_finger",
+        "wrong_password",
+        "wrong_card",
+        "pry",
+        "low_battery",
+    ]
+
+    battery = descs["battery_state"]
+    assert battery.extra["options"] == ["high", "medium", "low", "poweroff"]
+    assert battery.entity_category == "diagnostic"
+
+    level = descs["residual_electricity"]
+    assert level.device_class == "battery"
+    assert level.unit == "%"
+
+    hijack = descs["hijack"]
+    assert hijack.platform == "binary_sensor"
+    assert hijack.dp_id == "16"
+    assert hijack.device_class == "safety"
+
+
+def test_event_source_matching_fires_only_on_changed_truthy_dp() -> None:
+    descs = {d.key: d for d in entity_map.build_descriptions(lock_device())}
+    unlock_sources = descs["unlock"].extra["sources"]
+    assert entity_map.match_event_source(
+        unlock_sources, {"unlock_fingerprint"}, {"unlock_fingerprint": 110}
+    ) == ("fingerprint", "unlock_fingerprint", 110)
+    # A counter reset to 0 (or an unrelated DP) must not fire an unlock event.
+    assert entity_map.match_event_source(
+        unlock_sources, {"unlock_fingerprint"}, {"unlock_fingerprint": 0}
+    ) is None
+    assert entity_map.match_event_source(
+        unlock_sources, {"battery_state"}, {"unlock_fingerprint": 110}
+    ) is None
+    doorbell_sources = descs["doorbell"].extra["sources"]
+    assert entity_map.match_event_source(
+        doorbell_sources, {"doorbell"}, {"doorbell": True}
+    ) == ("ring", "doorbell", True)
+    assert entity_map.match_event_source(
+        doorbell_sources, {"doorbell"}, {"doorbell": False}
+    ) is None
+
+
 def test_fan_speed_percentage_round_trip() -> None:
     assert [entity_map.fan_speed_percentage(v, 1, 5) for v in range(1, 6)] == [20, 40, 60, 80, 100]
     assert entity_map.fan_speed_percentage(None, 1, 5) is None

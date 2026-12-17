@@ -31,9 +31,18 @@ class TuyaLocalSensor(TuyaLocalEntity, SensorEntity):
         self._attr_device_class = SensorDeviceClass(desc.device_class) if desc.device_class else None
         self._attr_native_unit_of_measurement = desc.unit
         self._attr_state_class = SensorStateClass(desc.state_class) if desc.state_class else None
+        if desc.extra.get("enum"):
+            self._attr_options = list(desc.extra.get("options") or [])
 
     @property
-    def native_value(self) -> float | None:
+    def native_value(self) -> float | str | None:
+        if self.desc.extra.get("enum"):
+            raw = self.raw_value()
+            if raw is None or raw == "":
+                return None
+            value = str(raw)
+            options = self.desc.extra.get("options") or []
+            return value if not options or value in options else None
         return scaled(self.desc, self.raw_value())
 
 

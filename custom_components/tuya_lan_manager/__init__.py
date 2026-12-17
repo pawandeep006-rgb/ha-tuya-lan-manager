@@ -29,8 +29,15 @@ from .takeover import async_init_own_labels, async_release, async_remove_labels
 
 TuyaLocalConfigEntry = ConfigEntry  # runtime_data: LocalManagerHub
 
-_VERSION = "0.7.0"
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.FAN, Platform.LIGHT, Platform.SENSOR, Platform.SWITCH]
+_VERSION = "0.8.0"
+PLATFORMS = [
+    Platform.BINARY_SENSOR,
+    Platform.EVENT,
+    Platform.FAN,
+    Platform.LIGHT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: TuyaLocalConfigEntry) -> bool:

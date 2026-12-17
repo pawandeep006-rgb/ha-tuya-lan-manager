@@ -27,6 +27,7 @@ const I18N = {
     st_on: "on",
     st_off: "off",
     lc_no_ip: "Find the device on the LAN first (scan or deep scan)",
+    lc_cloud_push: "Cloud push: state and events come from the Tuya cloud, so it also works while the lock sleeps",
     lc_confirm_on:
       "Control {name} locally?\n\nThe local entities take over the existing entity IDs ({n} entities), so automations and dashboards keep working. The cloud entities are renamed to …_cloud, disabled and labelled 'Tuya Cloud'.",
     lc_confirm_off: "Give {name} back to the cloud integration? The original entity IDs return to the Tuya integration.",
@@ -181,6 +182,7 @@ const I18N = {
     st_on: "aan",
     st_off: "uit",
     lc_no_ip: "Zoek het apparaat eerst op het LAN (scan of diepe scan)",
+    lc_cloud_push: "Cloud push: status en events komen van de Tuya-cloud, dus het werkt ook terwijl het slot slaapt",
     lc_confirm_on:
       "{name} lokaal bedienen?\n\nDe lokale entities nemen de bestaande entity-ID's over ({n} entities), dus automatisaties en dashboards blijven werken. De cloud-entities worden hernoemd naar …_cloud, uitgeschakeld en krijgen het label 'Tuya Cloud'.",
     lc_confirm_off: "{name} teruggeven aan de cloud-integratie? De originele entity-ID's gaan terug naar de Tuya-integratie.",
@@ -913,9 +915,10 @@ class TuyaLanManagerPanel extends HTMLElement {
         </div>`;
     }
     if (!d.local.supported.length) return `<span class="muted sub">${esc(t("lc_unsupported"))}</span>`;
-    const ready = d.local.state === "ok";
+    const ready = d.local.state === "ok" || d.local.cloud_push;
+    const hint = d.local.state === "ok" ? "" : d.local.cloud_push ? t("lc_cloud_push") : t("lc_no_ip");
     return `<button class="primary" data-act="lc" data-id="${d.id}" ${busy || !ready ? "disabled" : ""}
-      title="${esc(ready ? "" : t("lc_no_ip"))}">${busy ? "…" : esc(t("lc_off"))}</button>`;
+      title="${esc(hint)}">${busy ? "…" : esc(t("lc_off"))}</button>`;
   }
 
   async _probe(id) {

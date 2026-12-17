@@ -15,7 +15,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send, dispatcher_s
 from homeassistant.helpers.event import async_track_time_interval
 
 from .cloud_source import CloudAuthError, CloudSource, CloudSourceError
-from .const import DOMAIN, LOGGER, SLEEPY_CATEGORIES
+from .const import CLOUD_PUSH_CATEGORIES, DOMAIN, LOGGER, SLEEPY_CATEGORIES
 from .discovery import TuyaDiscovery
 from .entity_map import EntityDesc, build_descriptions
 from .local_device import LocalDevice
@@ -218,11 +218,17 @@ class LocalManagerHub:
         for d in self._our_devices(dev_reg, dev_id):
             dev_reg.async_remove_device(d.id)
 
-    def _on_cloud_update(self, dev_id: str) -> None:
+    def _on_cloud_update(self, dev_id: str, changed: set[str] | None = None) -> None:
         """Cloud push for a device (MQ thread): refresh it when it runs on the cloud fallback."""
         rt = self.runtimes.get(dev_id)
         if rt is not None and not rt.connected:
-            dispatcher_send(self.hass, signal_update(dev_id))
+            codes = frozenset(changed) if changed else None
+            self.hass.loop.call_soon_threadsafe(self._async_dispatch_update, dev_id, codes)
+
+    @callback
+    def _async_dispatch_update(self, dev_id: str, changed: frozenset[str] | None = None) -> None:
+        """Push a cloud state change to the device's entities from the event loop."""
+        async_dispatcher_send(self.hass, signal_update(dev_id), changed)
 
     async def _async_poll_cloud(self, _now: Any = None) -> None:
         """Safety net next to the push channel: reload the cloud state while a device is on fallback."""
@@ -239,13 +245,39 @@ class LocalManagerHub:
             return
         self._refresh_fallback()
 
-    def _worker_dps(self, dev_id: str, dps: dict[str, Any]) -> None:
+    @staticmethod
+    def _dp_codes(rt: DeviceRuntime, dp_ids: set[str]) -> set[str]:
+        """Translate local DP ids to the cloud DP codes used by entity descriptors."""
+        codes: set[str] = set()
+        mapping = rt.device.get("dps") or {}
+        for dp in dp_ids:
+            code = (mapping.get(str(dp)) or {}).get("code")
+            if code:
+                codes.add(code)
+        for desc in rt.descs:
+            if desc.dp_id and desc.dp_id in dp_ids and desc.code:
+                codes.add(desc.code)
+            for source in desc.extra.get("sources") or []:
+                if str(source.get("dp_id")) in dp_ids:
+                    codes.add(source["code"])
+        return codes
+
+    def _worker_dps(self, dev_id: str, dps: dict[str, Any], full: bool = False) -> None:
         """Called from a worker thread."""
         rt = self.runtimes.get(dev_id)
         if rt is None:
             return
-        rt.dps.update({str(k): v for k, v in dps.items()})
-        dispatcher_send(self.hass, signal_update(dev_id))
+        incoming = {str(k): v for k, v in dps.items()}
+        old = dict(rt.dps)
+        rt.dps.update(incoming)
+        if full:
+            # Reconnect/full poll: only report values that actually changed, so
+            # sticky event flags (e.g. doorbell=true) do not re-trigger.
+            changed_dp = {dp for dp, value in incoming.items() if dp in old and old[dp] != value}
+        else:
+            changed_dp = set(incoming)
+        codes = self._dp_codes(rt, changed_dp)
+        dispatcher_send(self.hass, signal_update(dev_id), frozenset(codes) if codes else None)
 
     def _worker_state(self, dev_id: str, connected: bool, error: str | None) -> None:
         """Called from a worker thread."""
@@ -367,6 +399,10 @@ class LocalManagerHub:
                         "sleepy": dev["category"] in SLEEPY_CATEGORIES,
                         "local_control": bool(local.get("local_control")),
                         "supported": [d.key for d in build_descriptions(dev)],
+                        "cloud_push": (
+                            dev["category"] in CLOUD_PUSH_CATEGORIES
+                            and bool(build_descriptions(dev))
+                        ),
                         "connected": self.runtimes[dev["id"]].connected if dev["id"] in self.runtimes else None,
                         "connection_error": (
                             self.runtimes[dev["id"]].worker.last_error

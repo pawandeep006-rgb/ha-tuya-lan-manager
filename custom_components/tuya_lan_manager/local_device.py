@@ -32,7 +32,7 @@ class LocalDevice(threading.Thread):
         ip: str,
         key: str,
         version: str,
-        on_dps: Callable[[str, dict[str, Any]], None],
+        on_dps: Callable[[str, dict[str, Any], bool], None],
         on_state: Callable[[str, bool, str | None], None],
     ) -> None:
         super().__init__(name=f"tuya_local_{dev_id}", daemon=True)
@@ -66,9 +66,9 @@ class LocalDevice(threading.Thread):
             self.last_error = error
             self._on_state(self.dev_id, value, error)
 
-    def _emit(self, dps: dict[str, Any]) -> None:
+    def _emit(self, dps: dict[str, Any], full: bool = False) -> None:
         self.last_update = time.time()
-        self._on_dps(self.dev_id, dps)
+        self._on_dps(self.dev_id, dps, full)
 
     def run(self) -> None:
         import tinytuya  # noqa: PLC0415
@@ -90,7 +90,7 @@ class LocalDevice(threading.Thread):
                 if not data or "dps" not in data:
                     raise ConnectionError((data or {}).get("Error") or "no status from device")
                 self._set_connected(True)
-                self._emit(data["dps"])
+                self._emit(data["dps"], full=True)
                 backoff = BACKOFF_MIN
                 dev.set_socketTimeout(RECEIVE_TIMEOUT)
                 last_heartbeat = time.monotonic()
