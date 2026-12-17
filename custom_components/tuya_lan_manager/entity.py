@@ -38,7 +38,7 @@ class TuyaLocalEntity(Entity):
         self.hub = hub
         self.rt = rt
         self.desc = desc
-        self._attr_unique_id = local_unique_id(rt.dev_id, desc.code)
+        self._attr_unique_id = local_unique_id(rt.dev_id, desc.key)
         self._attr_name = desc.name
         self._attr_device_info = device_info(rt)
         if desc.entity_category == "config":

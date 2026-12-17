@@ -24,6 +24,16 @@ OUTLET_CATEGORIES = {"cz", "pc"}
 FAN_CATEGORIES = {"cs", "fs", "fsd", "fskg", "kj", "ks", "ntq"}
 FAN_SWITCH_CODES = ("switch_fan", "fan_switch", "switch")
 FAN_SPEED_CODES = ("fan_speed_percent", "fan_speed", "speed", "fan_speed_enum")
+# Some products do not expose every local DP in the Tuya cloud model. The
+# HomeMate Fan Regulator (ewdmma4uccqydpmj) only reports DP 1 in the cloud but
+# locally has DP 3 speed 1..5 and DP 14 child lock.
+FAN_PROFILES: dict[str, dict[str, tuple]] = {
+    "ewdmma4uccqydpmj": {
+        "switch": ("switch", "1"),
+        "speed": ("speed", "3", 1, 5),
+        "child_lock": ("child_lock", "14"),
+    },
+}
 
 SWITCH_CODES = (
     "switch",
@@ -156,20 +166,29 @@ def _is_fan(device: dict[str, Any]) -> bool:
 
 
 def _fan_descs(device: dict[str, Any]) -> list[EntityDesc]:
+    profile = FAN_PROFILES.get(device.get("product_id") or "") or {}
     switch = _first_dp(device, FAN_SWITCH_CODES)
+    if switch is None and profile.get("switch"):
+        switch = (profile["switch"][0], profile["switch"][1])
     speed = _first_dp(device, FAN_SPEED_CODES)
+    speed_range: tuple[int, int] | None = None
+    if speed is not None:
+        rng = _range(device, speed[0])
+        try:
+            speed_range = (int(rng.get("min")), int(rng.get("max")))
+        except (TypeError, ValueError):
+            speed_range = None
+    elif profile.get("speed"):
+        code, dp, low, high = profile["speed"]
+        speed = (code, dp)
+        speed_range = (low, high)
     if switch is None and speed is None:
         return []
     extra: dict[str, Any] = {}
     if switch is not None:
         extra["switch"] = (switch[0], switch[1])
     if speed is not None:
-        rng = _range(device, speed[0])
-        try:
-            low = int(rng.get("min", 1))
-            high = int(rng.get("max", 5))
-        except (TypeError, ValueError):
-            low, high = 1, 5
+        low, high = speed_range or (1, 5)
         if high < low:
             low, high = high, low
         if high == low:
@@ -186,10 +205,11 @@ def _fan_descs(device: dict[str, Any]) -> list[EntityDesc]:
             key_override="fan",
         )
     ]
-    if "child_lock" in device.get("status", {}) or "child_lock" in device.get("functions", {}):
-        dp = find_dp(device, "child_lock")
-        if dp is not None:
-            descs.append(EntityDesc("switch", "child_lock", dp, "Child lock", entity_category="config"))
+    child_lock_dp = find_dp(device, "child_lock")
+    if child_lock_dp is None and profile.get("child_lock"):
+        child_lock_dp = profile["child_lock"][1]
+    if child_lock_dp is not None:
+        descs.append(EntityDesc("switch", "child_lock", child_lock_dp, "Child lock", entity_category="config"))
     descs.extend(_sensor_descs(device))
     return descs
 

@@ -94,6 +94,29 @@ def test_fan_description_maps_switch_speed_and_child_lock() -> None:
     assert child_lock.entity_category == "config"
 
 
+def test_minimal_cloud_fan_model_uses_homemate_profile() -> None:
+    # The Tuya cloud model for this product only reports DP 1 switch; DP 3
+    # speed and DP 14 child lock exist locally.
+    device = {
+        "id": "d7f72d310bb5a7b269rhia",
+        "name": "Fan Regulator 7",
+        "product_id": "ewdmma4uccqydpmj",
+        "product_name": "Fan Regulator",
+        "category": "fs",
+        "sub": False,
+        "status": {"switch": False},
+        "functions": {"switch": {"type": "Boolean", "values": "{}"}},
+        "status_range": {"switch": {"type": "Boolean", "values": "{}"}},
+        "dps": {"1": {"code": "switch"}},
+    }
+    descs = entity_map.build_descriptions(device)
+    assert [d.platform for d in descs] == ["fan", "switch"]
+    assert descs[0].extra["switch"] == ("switch", "1")
+    assert descs[0].extra["speed"] == ("speed", "3", 1, 5)
+    assert descs[1].key == "child_lock"
+    assert descs[1].dp_id == "14"
+
+
 def test_fan_does_not_create_duplicate_switch_for_switch_dp() -> None:
     descs = entity_map.build_descriptions(fan_device())
     plain_switches = [d for d in descs if d.platform == "switch" and d.key != "child_lock"]

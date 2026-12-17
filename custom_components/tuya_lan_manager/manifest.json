@@ -2,8 +2,7 @@
   "domain": "tuya_lan_manager",
   "name": "Tuya LAN Manager",
   "after_dependencies": [
-    "recorder",
-    "tuya"
+    "recorder"
   ],
   "categories": [
     "plugs_switches",
